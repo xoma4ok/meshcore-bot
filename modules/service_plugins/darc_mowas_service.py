@@ -264,6 +264,8 @@ class DARC_MoWaS_Service(BaseServicePlugin):
                 skip_user_rate_limit=True,
                 timestamp=timestamp,
                 scope=scope or self.get_mesh_flood_scope(),
+                # This service runs its own repeater-ack retry loop below.
+                _skip_retransmit_verify=True,
             ):
                 self.logger.warning("Send failed for '%s'", channel)
                 return

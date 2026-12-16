@@ -1246,6 +1246,13 @@ class MeshCoreBot(ServiceSupervisorMixin, RadioLinkMixin, RadioOfflineBreaker, D
                 except Exception as e:
                     self.logger.warning("Error during meshcore disconnect: %s", e)
 
+            # The echo verification runs in the background; drop the in-flight waits
+            # once the radio is going down so nothing is re-sent after shutdown.
+            command_manager = getattr(self, 'command_manager', None)
+            retransmit = getattr(command_manager, 'channel_retransmit', None)
+            if retransmit is not None:
+                retransmit.cancel_pending()
+
             # Finish queued repeat-count writes now that no more packets arrive
             tracker = getattr(self, 'transmission_tracker', None)
             if tracker:

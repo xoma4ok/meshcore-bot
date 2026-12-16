@@ -194,6 +194,18 @@ dm_flood_after = 2
 # acknowledged. 0 uses the radio's estimate alone; at most 60.
 dm_min_ack_timeout = 8
 
+# Channel echo verification: after a channel message is sent, wait this many
+# seconds for a repeater to be heard relaying it back. When no echo is heard the
+# message is re-sent (same frame, same timestamp) up to channel_verify_max_retries
+# times, in the background — command replies and webhook responses are not held
+# for the wait. 0 disables verification; values above 25 are capped at 25 (the
+# tracker can only attribute a repeat to a send within 30 seconds).
+channel_verify_timeout = 15
+
+# How many times to re-send a channel message when no repeater echo was heard
+# within channel_verify_timeout. 0 checks and logs only. Default: 1.
+channel_verify_max_retries = 1
+
 # Timezone for bot operations
 # Use standard timezone names (e.g., America/New_York, Europe/London, UTC)
 # Leave empty to use system timezone
