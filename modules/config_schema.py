@@ -183,6 +183,8 @@ SECTIONS: dict[str, SectionMeta] = {
         "radio_offline_alert_email": KeyMeta(),
         "radio_zombie_alert_enabled": KeyMeta(type="bool", default="false"),
         "radio_zombie_alert_email": KeyMeta(),
+        "channel_verify_timeout": KeyMeta(type="float", default="15"),
+        "channel_verify_max_retries": KeyMeta(type="int", default="1"),
     }),
     "Channels": SectionMeta(keys={
         "monitor_channels": KeyMeta(required=True),

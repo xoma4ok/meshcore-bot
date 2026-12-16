@@ -10,6 +10,7 @@ import inspect
 import math
 import random
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +21,7 @@ from typing import Any
 
 from meshcore import EventType
 
+from .channel_retransmit import ChannelRetransmitVerifier
 from .command_prefix import (
     load_command_prefix_settings,
     parse_command_prefixes,
@@ -186,6 +188,9 @@ class CommandManager:
         self.flood_scope_keys: dict[str, bytes] = self._load_flood_scope_keys()
 
         self.logger.info(f"CommandManager initialized with {len(self.commands)} plugins")
+
+        # Background wait-for-repeater-echo + re-send for channel messages.
+        self.channel_retransmit = ChannelRetransmitVerifier(bot)
 
     def _flood_scopes_config_raw(self) -> str:
         """Raw flood_scopes value; [Channels] is canonical, [Bot] accepted with a warning."""
@@ -1421,6 +1426,8 @@ class CommandManager:
         timestamp: datetime | None = None,
         _skip_length_guard: bool = False,
         skip_channel_rate_limit: bool = False,
+        _skip_retransmit_verify: bool = False,
+        _is_retransmit: bool = False,
     ) -> bool:
         """Send a channel message using meshcore_py (optional flood scope).
 
@@ -1431,6 +1438,11 @@ class CommandManager:
         If [Channels] outgoing_flood_scope_override is set (or scope is passed explicitly),
         uses that scope for this send then restores global flood. When neither is set,
         scope defaults to global flood. Scope values "" / "*" / "0" mean global.
+        After a successful send, unless ``_skip_retransmit_verify`` is set (internal:
+        a re-send made by the echo verifier sets it), the background
+        ChannelRetransmitVerifier waits [Bot] channel_verify_timeout for a repeater
+        echo and resends when none is heard; ``_is_retransmit`` marks such a
+        re-send so it does not fire channel_sent_listeners again.
         """
         if not self.bot.connected or not self.bot.meshcore:
             return False
@@ -1452,6 +1464,8 @@ class CommandManager:
                     skip_user_rate_limit=skip_user_rate_limit, rate_limit_key=rate_limit_key,
                     scope=scope, timestamp=timestamp, _skip_length_guard=_skip_length_guard,
                     skip_channel_rate_limit=skip_channel_rate_limit,
+                    _skip_retransmit_verify=_skip_retransmit_verify,
+                    _is_retransmit=_is_retransmit,
                 ),
             )
 
@@ -1515,6 +1529,11 @@ class CommandManager:
 
             self.logger.info(f"Sending channel message to {channel} (channel {channel_num}): {content}")
 
+            # One id for the whole logical message: the echo verification below
+            # reuses it across re-sends, and two messages to one channel within a
+            # second must not share it (auto ids used the second alone).
+            if command_id is None:
+                command_id = f"channel_{channel}_{int(time.time())}_{secrets.token_hex(3)}"
             command_id = self._record_transmission(content, channel, 'channel', command_id, channel_idx=channel_num)
 
             # Optional flood scope (region): set before send, restore after
@@ -1545,6 +1564,9 @@ class CommandManager:
             scoped = not scope_is_global
 
             target = f"{channel} (channel {channel_num})"
+            # Captured once so a re-send puts the same frame on the air (same
+            # timestamp) and receivers can drop the duplicate by message identity.
+            send_timestamp = timestamp if timestamp is not None else datetime.now()
             # Retry on no_event_received: max 2 extra attempts, 2s apart
             _max_retries = 2
             for _attempt in range(_max_retries + 1):
@@ -1571,7 +1593,7 @@ class CommandManager:
                                     )
                         result = await self.bot.meshcore.commands.send_chan_msg(
                             channel_num, content,
-                            timestamp=int(timestamp.timestamp()) if timestamp else None,
+                            timestamp=int(send_timestamp.timestamp()),
                         )
                     finally:
                         if scoped:
@@ -1598,7 +1620,7 @@ class CommandManager:
                 ch_limiter = getattr(self.bot, 'channel_rate_limiter', None)
                 if ch_limiter:
                     ch_limiter.record_send(channel)
-            if success and getattr(self.bot, 'channel_sent_listeners', None):
+            if success and getattr(self.bot, 'channel_sent_listeners', None) and not _is_retransmit:
                 bot_name = self.bot.config.get('Bot', 'bot_name', fallback='Bot')
                 payload = {'channel_idx': channel_num, 'text': f'{bot_name}: {content}'}
                 synthetic_event = type('Event', (), {'payload': payload})()
@@ -1611,6 +1633,19 @@ class CommandManager:
                                 "Channel sent listener error: %s", e, exc_info=True
                             )
                     asyncio.create_task(_run_listener(cb, synthetic_event))
+            if success and not _skip_retransmit_verify:
+                # Background: the caller's result (and a webhook's HTTP answer)
+                # is not held for the wait. See ChannelRetransmitVerifier.
+                # getattr: partially built CommandManagers in tests lack the attribute.
+                retransmit = getattr(self, 'channel_retransmit', None)
+                if retransmit is not None:
+                    retransmit.schedule(
+                        channel=channel,
+                        content=content,
+                        command_id=command_id,
+                        scope=scope,
+                        timestamp=send_timestamp,
+                    )
             return success
 
         except Exception as e:
